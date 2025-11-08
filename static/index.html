@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Unofficical NWS Chat</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root { --bg:#0f172a; --panel:#111827; --muted:#94a3b8; --text:#e5e7eb; --accent:#22c55e; --alert:#ef4444; }
+    body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, sans-serif; }
+    header { padding:12px 16px; background:#0b1220; border-bottom:1px solid #1f2937; display:flex; justify-content:space-between; align-items:center; }
+    .status { font-size:12px; color:var(--muted); }
+    .container { display:grid; grid-template-rows:auto 1fr auto; height:100vh; }
+    .messages { padding:12px; overflow:auto; }
+    .msg { margin:8px 0; padding:8px 10px; border-radius:6px; background:var(--panel); border:1px solid #1f2937; }
+    .msg.system { color:var(--muted); background:transparent; border:none; }
+    .msg.alert { border-color:#7f1d1d; background:#1f0f10; }
+    .msg img { max-width: 100%; height: auto; border-radius: 6px; border:1px solid #1f2937; }
+    .msg .meta { font-size:12px; color:var(--muted); margin-bottom:4px; }
+    .msg .title { font-weight:600; color:#fecaca; }
+    .msg .content { white-space:pre-wrap; }
+    .composer { display:flex; gap:8px; padding:12px; border-top:1px solid #1f2937; background:#0b1220; }
+    input, button { border-radius:6px; border:1px solid #1f2937; background:#0b1220; color:var(--text); }
+    input { padding:10px; flex:1; }
+    button { padding:10px 14px; cursor:pointer; }
+    .row { display:flex; gap:8px; margin-bottom:8px; }
+    .small { font-size:12px; }
+    a { color:#93c5fd; text-decoration:none; }
+    a:hover { text-decoration:underline; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>Unofficical NWS Chat</div>
+      <div class="status" id="status">Disconnected</div>
+    </header>
+
+    <div class="messages" id="messages" aria-live="polite" aria-busy="false"></div>
+
+    <div class="composer">
+      <div style="display:flex; flex-direction:column; gap:6px; width:220px;">
+        <label class="small" for="name">Your name</label>
+        <input id="name" placeholder="Your name" maxlength="30" />
+      </div>
+      <div style="flex:1; display:flex; flex-direction:column; gap:6px;">
+        <label class="small" for="text">Message</label>
+        <div class="row">
+          <input id="text" placeholder="Type a message and press Enter" maxlength="1000" />
+          <button id="send">Send</button>
+        </div>
+      </div>
+      <div class="row">
+        <input id="imageFile" type="file" accept="image/*" style="display:none" />
+        <button id="upload">Upload image</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const statusEl = document.getElementById('status');
+    const msgsEl = document.getElementById('messages');
+    const nameEl = document.getElementById('name');
+    const textEl = document.getElementById('text');
+    const sendBtn = document.getElementById('send');
+    const imgInput = document.getElementById('imageFile');
+    const uploadBtn = document.getElementById('upload');
+
+    let ws;
+    function wsUrl() {
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      return `${proto}://${location.host}/ws`;
+    }
+
+    function connect() {
+      ws = new WebSocket(wsUrl());
+      ws.addEventListener('open', () => {
+        statusEl.textContent = 'Connected';
+        statusEl.style.color = '#22c55e';
+      });
+      ws.addEventListener('close', () => {
+        statusEl.textContent = 'Disconnected (reconnecting...)';
+        statusEl.style.color = '#ef4444';
+        setTimeout(connect, 1500);
+      });
+      ws.addEventListener('message', (ev) => {
+        let data;
+        try { data = JSON.parse(ev.data); } catch { return; }
+        renderMessage(data);
+      });
+    }
+
+    function escapeHtml(s) {
+      return s.replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function renderMessage(msg) {
+      const wrap = document.createElement('div');
+      wrap.className = 'msg';
+
+      if (msg.type === 'system') {
+        wrap.classList.add('system');
+        wrap.innerHTML = `<div class="content">${escapeHtml(msg.text || '')}</div>`;
+      } else if (msg.type === 'chat') {
+        const user = escapeHtml(msg.user || 'Anonymous');
+        const text = escapeHtml(msg.text || '');
+        wrap.innerHTML = `<div class="meta">${user}</div><div class="content">${text}</div>`;
+      } else if (msg.type === 'alert') {
+        wrap.classList.add('alert');
+        const title = escapeHtml(msg.title || 'Weather Alert');
+        const summary = escapeHtml((msg.summary || '').trim());
+        const link = msg.link ? `<a href="${msg.link}" target="_blank" rel="noopener">Details</a>` : '';
+        const pub = escapeHtml(msg.published || '');
+        wrap.innerHTML = `
+          <div class="meta">Weather Alert · <span class="small">${pub}</span></div>
+          <div class="title">${title}</div>
+          <div class="content" style="margin-top:6px;">${summary}</div>
+          <div style="margin-top:6px;">${link}</div>
+        `;
+      } else if (msg.type === 'image') {
+        const user = escapeHtml(msg.user || 'Anonymous');
+        const url = msg.url || '';
+        const filename = escapeHtml(msg.filename || 'image');
+        wrap.innerHTML = `
+          <div class="meta">${user}</div>
+          <div class="content">
+            <a href="${url}" target="_blank" rel="noopener">
+              <img src="${url}" alt="${filename}" />
+            </a>
+          </div>
+        `;
+      } else {
+        // Unknown message
+        wrap.classList.add('system');
+        wrap.innerHTML = `<div class="content">[unknown message]</div>`;
+      }
+
+      msgsEl.appendChild(wrap);
+      msgsEl.scrollTop = msgsEl.scrollHeight;
+    }
+
+    function sendChat() {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const user = nameEl.value.trim() || 'Anonymous';
+      const text = textEl.value.trim();
+      if (!text) return;
+      ws.send(JSON.stringify({ type: 'chat', user, text }));
+      textEl.value = '';
+    }
+
+    async function uploadImage(file) {
+      if (!file) return;
+      const user = nameEl.value.trim() || 'Anonymous';
+      const form = new FormData();
+      form.append('file', file);
+      form.append('user', user);
+      try {
+        const res = await fetch('/upload', { method: 'POST', body: form });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `Upload failed (${res.status})`);
+        }
+        // Server will broadcast the image message to all clients.
+      } catch (e) {
+        renderMessage({ type: 'system', text: `Image upload failed: ${e.message}` });
+      } finally {
+        imgInput.value = '';
+      }
+    }
+
+    textEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        sendChat();
+      }
+    });
+    sendBtn.addEventListener('click', sendChat);
+    uploadBtn.addEventListener('click', () => imgInput.click());
+    imgInput.addEventListener('change', () => {
+      const file = imgInput.files && imgInput.files[0];
+      uploadImage(file);
+    });
+
+    connect();
+  </script>
+</body>
+</html>
